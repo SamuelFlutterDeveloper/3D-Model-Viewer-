@@ -107,7 +107,12 @@ class FilamentEngineHost(
     private val indirectLight: IndirectLight
     private val normalSkybox: Skybox
     private val interactionSkybox: Skybox
+    private val clearSkybox: Skybox
     private val colorGrading: ColorGrading
+    private val emptyClearScene: Scene
+    private val emptyClearCameraEntity: Int
+    private val emptyClearCamera: Camera
+    private val emptyClearView: View
 
     private var swapChain: SwapChain? = null
     private var surfaceWidth: Int = 0
@@ -167,12 +172,39 @@ class FilamentEngineHost(
         interactionSkybox = Skybox.Builder()
             .color(0.014f, 0.046f, 0.062f, 1.0f)
             .build(engine)
+        // Full-screen background clear skybox prevents ghost trails when models move or close.
+        clearSkybox = Skybox.Builder()
+            .color(0.008f, 0.011f, 0.019f, 1.0f)
+            .build(engine)
 
         // Lightweight ACES tone mapper so PBR materials render with accurate sRGB response.
         colorGrading = ColorGrading.Builder()
             .toneMapper(ToneMapper.ACES())
             .quality(ColorGrading.QualityLevel.LOW)
             .build(engine)
+
+        emptyClearScene = engine.createScene().apply {
+            skybox = clearSkybox
+        }
+        emptyClearCameraEntity = EntityManager.get().create()
+        emptyClearCamera = engine.createCamera(emptyClearCameraEntity)
+        emptyClearView = engine.createView().apply {
+            scene = emptyClearScene
+            camera = emptyClearCamera
+            blendMode = View.BlendMode.OPAQUE
+            setShadowingEnabled(false)
+            isPostProcessingEnabled = false
+            antiAliasing = View.AntiAliasing.NONE
+            dithering = View.Dithering.NONE
+            ambientOcclusionOptions = ambientOcclusionOptions.apply { enabled = false }
+            bloomOptions = bloomOptions.apply { enabled = false }
+            fogOptions = fogOptions.apply { enabled = false }
+            depthOfFieldOptions = depthOfFieldOptions.apply { enabled = false }
+            vignetteOptions = vignetteOptions.apply { enabled = false }
+            multiSampleAntiAliasingOptions = multiSampleAntiAliasingOptions.apply { enabled = false }
+            dynamicResolutionOptions = dynamicResolutionOptions.apply { enabled = false }
+            screenSpaceReflectionsOptions = screenSpaceReflectionsOptions.apply { enabled = false }
+        }
 
         surfaceView.holder.addCallback(this)
     }
@@ -461,7 +493,16 @@ class FilamentEngineHost(
             swapChain = null
         }
 
+        emptyClearView.scene = null
+        emptyClearView.camera = null
+        emptyClearScene.skybox = null
+        engine.destroyView(emptyClearView)
+        engine.destroyScene(emptyClearScene)
+        engine.destroyCameraComponent(emptyClearCameraEntity)
+        EntityManager.get().destroy(emptyClearCameraEntity)
+
         engine.destroyColorGrading(colorGrading)
+        engine.destroySkybox(clearSkybox)
         engine.destroySkybox(normalSkybox)
         engine.destroySkybox(interactionSkybox)
         engine.destroyIndirectLight(indirectLight)
@@ -569,8 +610,11 @@ class FilamentEngineHost(
             }
         }
 
-        // 3. Render every model View back-to-front into the single SwapChain.
+        // 3. Always clear full background first so moving, resizing, or closing the last model
+        //    never leaves a ghost image on the SurfaceView.
         if (renderer.beginFrame(sc, frameTimeNanos)) {
+            emptyClearView.viewport = Viewport(0, 0, surfaceWidth, surfaceHeight)
+            renderer.render(emptyClearView)
             for (i in models.indices) {
                 val m = models[i]
                 if (m.vpWidth >= 2f && m.vpHeight >= 2f) {
