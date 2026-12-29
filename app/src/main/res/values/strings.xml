@@ -1,3 +1,16 @@
 <resources>
-    <string name="app_name">task_project</string>
+    <string name="app_name">3D Model Viewer</string>
+    <string name="add_model">Add model</string>
+    <string name="choose_model_title">Add 3D Model</string>
+    <string name="choose_model_subtitle">Tap a model to load it onto the canvas</string>
+    <string name="empty_state_title">No models loaded</string>
+    <string name="empty_state_hint">Tap "Add model" below to place 3D models on the canvas.\nDrag to move · Pinch to resize · Toggle 3D mode to rotate &amp; zoom.</string>
+    <string name="loading_model">Loading %1$s…</string>
+    <string name="close">Close</string>
+    <string name="hud_format">%1$d models · %2$d fps</string>
+    <string name="hud_initial">0 models</string>
+    <plurals name="model_count">
+        <item quantity="one">%d model</item>
+        <item quantity="other">%d models</item>
+    </plurals>
 </resources>
