@@ -57,6 +57,15 @@ class ModelInstance(
     /** Part labels start hidden when a model is first loaded (Requirement 1.6). */
     var labelsVisible: Boolean = false
 
+    /** True when the container has been expanded to fill the safe canvas area. */
+    var isExpanded: Boolean = false
+
+    // Saved rect used to restore container bounds when toggling Expand off.
+    var savedX: Float = initialX
+    var savedY: Float = initialY
+    var savedWidth: Float = initialWidth
+    var savedHeight: Float = initialHeight
+
     /** Isolated 3D camera/model manipulation state. */
     val orbit: OrbitState = OrbitState(
         initialYawDeg = spec.defaultYawDeg,

@@ -5,29 +5,35 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import androidx.core.content.ContextCompat
 import com.example.task_project.R
+import com.example.task_project.model.LabelAnchor
 import com.example.task_project.model.ModelInstance
 import com.example.task_project.render.MathUtils
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Single lightweight overlay view placed directly on top of the shared SurfaceView.
+ * Single lightweight studio overlay view placed directly on top of the shared SurfaceView.
  *
- * Drawing all container chrome, the three always-visible buttons, and all 2D part
- * labels on one Canvas avoids inflating dozens of nested Android Views and eliminates
- * measure/layout passes during drags, resizes, rotations, and zooms.
+ * Renders all container chrome, color-coded headers, three always-visible buttons,
+ * mode indicators, and CAD-style elbowed 2D part labels on one Canvas to avoid
+ * nested ViewGroup inflation and layout/measure passes during gestures.
  */
 class ModelCanvasOverlayView @JvmOverloads constructor(
     context: Context,
@@ -40,6 +46,7 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         fun onToggleInteraction(instance: ModelInstance)
         fun onToggleLabels(instance: ModelInstance)
         fun onCloseModel(instance: ModelInstance)
+        fun onResetOrbit(instance: ModelInstance)
         fun onTransformChanged()
     }
 
@@ -47,6 +54,7 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         NONE,
         BUTTON_PRESS,
         SINGLE_DRAG,
+        CORNER_RESIZE,
         PINCH,
         LOCKED_AFTER_PINCH
     }
@@ -59,30 +67,37 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
     }
 
     private val density = resources.displayMetrics.density
-    private val scaledDensity = resources.displayMetrics.scaledDensity
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val doubleTapTimeoutMs = ViewConfiguration.getDoubleTapTimeout().toLong()
+
+    private fun sp(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
 
     // Dimension constants in pixels.
-    val headerHeightPx: Float = 38f * density
-    val minContainerWidthPx: Float = 160f * density
-    val minContainerHeightPx: Float = 165f * density
+    val headerHeightPx: Float = 42f * density
+    val minContainerWidthPx: Float = 166f * density
+    val minContainerHeightPx: Float = 172f * density
     private val btnSizePx: Float = 28f * density
     private val btnGapPx: Float = 5f * density
-    private val btnPaddingEndPx: Float = 6f * density
-    private val iconSizePx: Float = 16f * density
-    private val borderWidthNormalPx: Float = 1.5f * density
-    private val borderWidthActivePx: Float = 2.0f * density
-    private val gripLengthPx: Float = 12f * density
-    private val gripInsetPx: Float = 5f * density
-    private val labelPadHPx: Float = 6f * density
-    private val labelPadVPx: Float = 3f * density
+    private val btnPaddingEndPx: Float = 7f * density
+    private val iconSizePx: Float = 15.5f * density
+    private val borderWidthNormalPx: Float = 1.25f * density
+    private val borderWidthFocusedPx: Float = 1.6f * density
+    private val borderWidthActivePx: Float = 2.1f * density
+    private val gripLengthPx: Float = 15f * density
+    private val gripInsetPx: Float = 6f * density
+    private val cornerHitSizePx: Float = 30f * density
+    private val labelPadHPx: Float = 6.5f * density
+    private val labelPadVPx: Float = 3.2f * density
     private val labelOffsetPx: Float = 22f * density
+    private val labelShelfPx: Float = 8f * density
     private val labelGapPx: Float = 4f * density
-    private val anchorDotRadiusPx: Float = 3.2f * density
+    private val anchorDotRadiusPx: Float = 3.3f * density
     private val labelEdgeMarginPx: Float = 6f * density
     private val badgePadHPx: Float = 8f * density
     private val badgePadVPx: Float = 3f * density
     private val badgeBottomMarginPx: Float = 8f * density
+    private val accentDotRadiusPx: Float = 4f * density
     private val rotationDegPerPx: Float = 0.42f
 
     // Safe interactive area (updated from WindowInsets).
@@ -100,38 +115,61 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
     private val iconClose: Drawable? = ContextCompat.getDrawable(context, R.drawable.ic_close)?.mutate()
 
     // Pre-allocated Paints (zero allocation during onDraw).
+    private val outerShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f * density
+        color = Color.parseColor("#55000000")
+    }
     private val headerPaintNormal = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#E6182234")
+        color = Color.parseColor("#F0151D2B")
     }
     private val headerPaintActive = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#EE0B2A36")
+        color = Color.parseColor("#F20A2835")
     }
     private val headerDividerPaint = Paint().apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
-        color = Color.parseColor("#33FFFFFF")
+        color = Color.parseColor("#24FFFFFF")
     }
     private val borderPaintNormal = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = borderWidthNormalPx
-        color = Color.parseColor("#6664748B")
+        color = Color.parseColor("#5564748B")
+    }
+    private val borderPaintFocused = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = borderWidthFocusedPx
+        color = Color.parseColor("#AA94A3B8")
     }
     private val borderPaintActive = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = borderWidthActivePx
         color = Color.parseColor("#FF22D3EE")
     }
+    private val borderGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4.5f * density
+        color = Color.parseColor("#3022D3EE")
+    }
     private val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f * density
         strokeCap = Paint.Cap.ROUND
-        color = Color.parseColor("#AA94A3B8")
+        color = Color.parseColor("#9994A3B8")
+    }
+    private val accentBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
     private val btnFillInactive = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#33FFFFFF")
+        color = Color.parseColor("#24FFFFFF")
+    }
+    private val btnStrokeInactive = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.9f * density
+        color = Color.parseColor("#2EFFFFFF")
     }
     private val btnFillInteractionActive = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -143,74 +181,95 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
     }
     private val btnFillClose = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#38EF4444")
+        color = Color.parseColor("#30EF4444")
+    }
+    private val btnStrokeClose = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.9f * density
+        color = Color.parseColor("#55EF4444")
     }
     private val btnFillPressed = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.parseColor("#66FFFFFF")
     }
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFF1F5F9")
-        textSize = 11.5f * scaledDensity
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        color = Color.parseColor("#FFF8FAFC")
+        textSize = sp(11.5f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    }
+    private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FF94A3B8")
+        textSize = sp(9f)
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#CC083344")
+        color = Color.parseColor("#D9062A38")
     }
     private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
-        color = Color.parseColor("#AA22D3EE")
+        color = Color.parseColor("#9922D3EE")
     }
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FF67E8F9")
-        textSize = 9.5f * scaledDensity
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textSize = sp(9f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val zoomBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.parseColor("#CC0F172A")
+    }
+    private val zoomTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFE2E8F0")
+        textSize = sp(9f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
     private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#E60B1220")
+        color = Color.parseColor("#EB0A101C")
     }
     private val labelBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
-        color = Color.parseColor("#9938BDF8")
     }
     private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFF8FAFC")
-        textSize = 10f * scaledDensity
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textSize = sp(9.8f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     private val connectorHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3f * density
         strokeCap = Paint.Cap.ROUND
-        color = Color.parseColor("#AA020617")
+        strokeJoin = Paint.Join.ROUND
+        color = Color.parseColor("#BB020617")
     }
     private val connectorLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.25f * density
+        strokeWidth = 1.3f * density
         strokeCap = Paint.Cap.ROUND
-        color = Color.parseColor("#EE38BDF8")
+        strokeJoin = Paint.Join.ROUND
     }
     private val anchorHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#DD020617")
+        color = Color.parseColor("#E6020617")
     }
     private val anchorDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#FFF59E0B")
     }
 
-    // Pre-allocated scratch rects & index buffers for zero-alloc onDraw/layout.
+    // Pre-allocated scratch geometry & buffers for zero-alloc onDraw/layout.
     private val tmpRect = RectF()
     private val btnRectInteraction = RectF()
     private val btnRectLabel = RectF()
     private val btnRectClose = RectF()
+    private val leaderPath = Path()
     private val labelFontMetrics = Paint.FontMetrics()
     private val titleFontMetrics = Paint.FontMetrics()
+    private val subtitleFontMetrics = Paint.FontMetrics()
     private val badgeFontMetrics = Paint.FontMetrics()
     private var leftIndices = IntArray(32)
     private var rightIndices = IntArray(32)
@@ -225,6 +284,13 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
     private var lastX = 0f
     private var lastY = 0f
     private var lastPinchSpan = 0f
+    private var totalDragDist = 0f
+
+    // Double-tap tracking for Interaction mode orbit/zoom reset.
+    private var lastTapTimeMs = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+    private var lastTapModelId = -1
 
     fun bindModels(modelList: List<ModelInstance>) {
         models = modelList
@@ -273,32 +339,50 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
 
         labelTextPaint.getFontMetrics(labelFontMetrics)
         titlePaint.getFontMetrics(titleFontMetrics)
+        subtitlePaint.getFontMetrics(subtitleFontMetrics)
         badgeTextPaint.getFontMetrics(badgeFontMetrics)
 
+        val lastIdx = models.lastIndex
         for (i in models.indices) {
-            val m = models[i]
-            drawModelContainer(canvas, m)
+            drawModelContainer(canvas, models[i], isFocused = (i == lastIdx))
         }
     }
 
-    private fun drawModelContainer(canvas: Canvas, m: ModelInstance) {
+    private fun drawModelContainer(canvas: Canvas, m: ModelInstance, isFocused: Boolean) {
         val left = m.x
         val top = m.y
         val right = m.x + m.width
         val bottom = m.y + m.height
         val headerBottom = top + headerHeightPx
+        val accent = m.spec.accentColor
 
-        // 1. Draw part labels clipped strictly to the 3D viewport below the header bar.
+        // 0. Subtle fake-elevation outer shadow ring.
+        tmpRect.set(left - 1f * density, top - 1f * density, right + 1f * density, bottom + 1f * density)
+        canvas.drawRect(tmpRect, outerShadowPaint)
+
+        // 1. Draw CAD-style part labels clipped strictly to the 3D viewport below the header.
         if (m.labelsVisible && m.labels.isNotEmpty()) {
             canvas.save()
             canvas.clipRect(left, headerBottom, right, bottom)
-            drawLabels(canvas, m, left, headerBottom, right, bottom)
+            drawLabels(canvas, m, left, headerBottom, right, bottom, accent)
             canvas.restore()
         }
 
-        // 2. Subtle mode cue badge in Interaction mode.
+        // 2. Mode cues & zoom readout inside viewport.
         if (m.isInteractionMode) {
-            val badgeText = "3D ROTATE · ZOOM"
+            // Live zoom pill in top-right of viewport when zoomed.
+            if (abs(m.orbit.zoom - 1f) > 0.03f) {
+                val zoomLabel = String.format(Locale.US, "%.1f×", m.orbit.zoom)
+                val zw = zoomTextPaint.measureText(zoomLabel) + 12f * density
+                val zh = (badgeFontMetrics.descent - badgeFontMetrics.ascent) + 5f * density
+                tmpRect.set(right - zw - 8f * density, headerBottom + 7f * density, right - 8f * density, headerBottom + 7f * density + zh)
+                canvas.drawRoundRect(tmpRect, zh * 0.5f, zh * 0.5f, zoomBgPaint)
+                val zBase = tmpRect.centerY() - (badgeFontMetrics.ascent + badgeFontMetrics.descent) * 0.5f
+                canvas.drawText(zoomLabel, tmpRect.centerX(), zBase, zoomTextPaint)
+            }
+
+            // Bottom status micro-pill reminding user of isolated 3D gesture mode + double-tap reset.
+            val badgeText = "3D ORBIT · ZOOM"
             val textW = badgeTextPaint.measureText(badgeText)
             val bw = textW + badgePadHPx * 2f
             val bh = (badgeFontMetrics.descent - badgeFontMetrics.ascent) + badgePadVPx * 2f
@@ -312,11 +396,11 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                 canvas.drawText(badgeText, cx, baseline, badgeTextPaint)
             }
         } else {
-            // Subtle bottom-left and bottom-right corner brackets cue pinch-to-resize in Normal mode.
-            drawResizeGrips(canvas, left, bottom, right)
+            // Subtle bottom corner resize brackets cue pinch-to-resize in Normal mode.
+            drawResizeGrips(canvas, left, bottom, right, if (isFocused) accent else 0x9994A3B8.toInt())
         }
 
-        // 3. Draw header bar.
+        // 3. Draw sleek header bar with color-coded accent bar.
         canvas.drawRect(
             left,
             top,
@@ -324,13 +408,14 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
             headerBottom,
             if (m.isInteractionMode) headerPaintActive else headerPaintNormal
         )
+        accentBarPaint.color = if (m.isInteractionMode) 0xFF22D3EE.toInt() else accent
+        canvas.drawRect(left, top, right, top + 2.2f * density, accentBarPaint)
         canvas.drawLine(left, headerBottom, right, headerBottom, headerDividerPaint)
 
-        // 4. Compute & draw the 3 always-visible header buttons.
+        // 4. Compute & draw the 3 always-visible circular header buttons.
         computeButtonRects(m)
         val isActiveTarget = activeModel === m && gestureState == GestureState.BUTTON_PRESS
 
-        // Interaction toggle button
         drawHeaderButton(
             canvas = canvas,
             rect = btnRectInteraction,
@@ -339,11 +424,11 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                 m.isInteractionMode -> btnFillInteractionActive
                 else -> btnFillInactive
             },
+            strokePaint = if (m.isInteractionMode) null else btnStrokeInactive,
             icon = iconInteraction,
-            iconTint = if (m.isInteractionMode) Color.parseColor("#FF04151C") else Color.parseColor("#FFE2E8F0")
+            iconTint = if (m.isInteractionMode) 0xFF04151C.toInt() else 0xFFE2E8F0.toInt()
         )
 
-        // Label toggle button
         drawHeaderButton(
             canvas = canvas,
             rect = btnRectLabel,
@@ -352,34 +437,62 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                 m.labelsVisible -> btnFillLabelActive
                 else -> btnFillInactive
             },
+            strokePaint = if (m.labelsVisible) null else btnStrokeInactive,
             icon = iconLabel,
-            iconTint = if (m.labelsVisible) Color.parseColor("#FF1F1200") else Color.parseColor("#FFE2E8F0")
+            iconTint = if (m.labelsVisible) 0xFF1F1200.toInt() else 0xFFE2E8F0.toInt()
         )
 
-        // Close button
         drawHeaderButton(
             canvas = canvas,
             rect = btnRectClose,
             fillPaint = if (isActiveTarget && pressedButton == ButtonType.CLOSE) btnFillPressed else btnFillClose,
+            strokePaint = btnStrokeClose,
             icon = iconClose,
-            iconTint = Color.parseColor("#FFFCA5A5")
+            iconTint = 0xFFFCA5A5.toInt()
         )
 
-        // 5. Draw model title ellipsized neatly to the left of the buttons.
-        val titleMaxW = (btnRectInteraction.left - (left + 10f * density) - 6f * density).coerceAtLeast(0f)
-        if (titleMaxW > 12f * density) {
+        // 5. Color dot + model title + part-count subtitle neatly ellipsized.
+        val dotCx = left + 11f * density
+        val headerMidY = (top + headerBottom) * 0.5f + 1f * density
+        accentBarPaint.color = accent
+        canvas.drawCircle(dotCx, headerMidY, accentDotRadiusPx, accentBarPaint)
+
+        val textStartX = dotCx + accentDotRadiusPx + 6f * density
+        val titleMaxW = (btnRectInteraction.left - textStartX - 6f * density).coerceAtLeast(0f)
+        if (titleMaxW > 14f * density) {
             val ellipsized = TextUtils.ellipsize(
                 m.spec.displayName,
                 titlePaint,
                 titleMaxW,
                 TextUtils.TruncateAt.END
             )
-            val baseline = (top + headerBottom) * 0.5f - (titleFontMetrics.ascent + titleFontMetrics.descent) * 0.5f
-            canvas.drawText(ellipsized, 0, ellipsized.length, left + 10f * density, baseline, titlePaint)
+            if (titleMaxW > 52f * density && m.labels.isNotEmpty()) {
+                val titleBaseline = headerMidY - 2f * density
+                canvas.drawText(ellipsized, 0, ellipsized.length, textStartX, titleBaseline, titlePaint)
+                val subText = if (m.labelsVisible) {
+                    "${m.labels.size} labels on"
+                } else {
+                    "${m.labels.size} parts"
+                }
+                val subBaseline = titleBaseline + (subtitleFontMetrics.descent - subtitleFontMetrics.ascent) + 0.5f * density
+                canvas.drawText(subText, textStartX, subBaseline, subtitlePaint)
+            } else {
+                val baseline = headerMidY - (titleFontMetrics.ascent + titleFontMetrics.descent) * 0.5f
+                canvas.drawText(ellipsized, 0, ellipsized.length, textStartX, baseline, titlePaint)
+            }
         }
 
-        // 6. Outer border frame.
-        val borderPaint = if (m.isInteractionMode) borderPaintActive else borderPaintNormal
+        // 6. Outer border frame (glowing cyan in Interaction mode, crisp slate/focused in Normal mode).
+        if (m.isInteractionMode) {
+            val halfGlow = borderGlowPaint.strokeWidth * 0.5f
+            tmpRect.set(left + halfGlow, top + halfGlow, right - halfGlow, bottom - halfGlow)
+            canvas.drawRect(tmpRect, borderGlowPaint)
+        }
+        val borderPaint = when {
+            m.isInteractionMode -> borderPaintActive
+            isFocused -> borderPaintFocused
+            else -> borderPaintNormal
+        }
         val halfStroke = borderPaint.strokeWidth * 0.5f
         tmpRect.set(left + halfStroke, top + halfStroke, right - halfStroke, bottom - halfStroke)
         canvas.drawRect(tmpRect, borderPaint)
@@ -389,11 +502,15 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         canvas: Canvas,
         rect: RectF,
         fillPaint: Paint,
+        strokePaint: Paint?,
         icon: Drawable?,
         iconTint: Int
     ) {
         val radius = rect.height() * 0.5f
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
+        if (strokePaint != null) {
+            canvas.drawRoundRect(rect, radius, radius, strokePaint)
+        }
         if (icon != null) {
             val halfIcon = (iconSizePx * 0.5f).toInt()
             val cx = rect.centerX().toInt()
@@ -404,15 +521,20 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         }
     }
 
-    private fun drawResizeGrips(canvas: Canvas, left: Float, bottom: Float, right: Float) {
+    private fun drawResizeGrips(canvas: Canvas, left: Float, bottom: Float, right: Float, color: Int) {
+        gripPaint.color = (color and 0x00FFFFFF) or 0xCC000000.toInt()
         val rx = right - gripInsetPx
         val ry = bottom - gripInsetPx
+        gripPaint.strokeWidth = 2.6f * density
         canvas.drawLine(rx - gripLengthPx, ry, rx, ry, gripPaint)
         canvas.drawLine(rx, ry - gripLengthPx, rx, ry, gripPaint)
 
+        gripPaint.strokeWidth = 1.6f * density
+        gripPaint.color = (color and 0x00FFFFFF) or 0x66000000.toInt()
         val lx = left + gripInsetPx
-        canvas.drawLine(lx, ry, lx + gripLengthPx, ry, gripPaint)
-        canvas.drawLine(lx, ry - gripLengthPx, lx, ry, gripPaint)
+        canvas.drawLine(lx, ry, lx + gripLengthPx * 0.7f, ry, gripPaint)
+        canvas.drawLine(lx, ry - gripLengthPx * 0.7f, lx, ry, gripPaint)
+        gripPaint.strokeWidth = 2f * density
     }
 
     private fun drawLabels(
@@ -421,7 +543,8 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         vpLeft: Float,
         vpTop: Float,
         vpRight: Float,
-        vpBottom: Float
+        vpBottom: Float,
+        accentColor: Int
     ) {
         val labels = m.labels
         val count = labels.size
@@ -443,7 +566,6 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         for (i in 0 until count) {
             val anchor = labels[i]
             if (!anchor.visible) continue
-            // Skip anchors wildly outside the viewport.
             if (anchor.screenX < vpLeft - 24f || anchor.screenX > vpRight + 24f ||
                 anchor.screenY < vpTop - 24f || anchor.screenY > vpBottom + 24f
             ) {
@@ -455,10 +577,8 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
             }
             val pillW = min(anchor.textWidth + labelPadHPx * 2f, maxPillW)
 
-            // Push pill radially away from viewport center so the connector line reads clearly.
             val onRight = anchor.screenX >= vpCenterX
-            var dy = anchor.screenY - vpCenterY
-            val dirY = if (dy >= 0f) 1f else -1f
+            val dirY = if (anchor.screenY >= vpCenterY) 1f else -1f
             val targetCy = MathUtils.clamp(
                 anchor.screenY + dirY * 6f * density,
                 minY + pillH * 0.5f,
@@ -485,19 +605,20 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
             anchor.labelCenterY = targetCy
         }
 
-        // Prevent overlapping pills on each half with a tiny allocation-free insertion sort + push.
         resolveVerticalCollisions(labels, leftIndices, leftCount, pillH, minY, maxY)
         resolveVerticalCollisions(labels, rightIndices, rightCount, pillH, minY, maxY)
 
-        // Draw connector lines & anchor dots first so pills sit crisply on top.
+        connectorLinePaint.color = (accentColor and 0x00FFFFFF) or 0xDD000000.toInt()
+        anchorDotPaint.color = accentColor
+        labelBorderPaint.color = (accentColor and 0x00FFFFFF) or 0xAA000000.toInt()
+
         for (i in 0 until leftCount) {
-            drawConnectorAndDot(canvas, labels[leftIndices[i]], isRight = false)
+            drawElbowConnectorAndDot(canvas, labels[leftIndices[i]], isRight = false)
         }
         for (i in 0 until rightCount) {
-            drawConnectorAndDot(canvas, labels[rightIndices[i]], isRight = true)
+            drawElbowConnectorAndDot(canvas, labels[rightIndices[i]], isRight = true)
         }
 
-        // Draw pills & text.
         val cornerR = pillH * 0.5f
         for (i in 0 until leftCount) {
             drawLabelPill(canvas, labels[leftIndices[i]], cornerR)
@@ -508,7 +629,7 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
     }
 
     private fun resolveVerticalCollisions(
-        labels: List<com.example.task_project.model.LabelAnchor>,
+        labels: List<LabelAnchor>,
         indices: IntArray,
         count: Int,
         pillH: Float,
@@ -516,7 +637,6 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         maxY: Float
     ) {
         if (count <= 1) return
-        // Insertion sort by target center Y (n <= 12 -> blazing fast, zero allocation).
         for (i in 1 until count) {
             val keyIdx = indices[i]
             val keyY = labels[keyIdx].labelCenterY
@@ -529,7 +649,6 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         }
 
         val minStep = pillH + labelGapPx
-        // Forward push down.
         for (i in 1 until count) {
             val prev = labels[indices[i - 1]]
             val curr = labels[indices[i]]
@@ -538,7 +657,6 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                 curr.labelCenterY = minAllowed
             }
         }
-        // Clamp bottom & push back up.
         val last = labels[indices[count - 1]]
         val maxCenterY = max(minY + pillH * 0.5f, maxY - pillH * 0.5f)
         if (last.labelCenterY > maxCenterY) {
@@ -552,7 +670,6 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                 }
             }
         }
-        // Sync pillTop / pillBottom.
         val minCenterY = minY + pillH * 0.5f
         for (i in 0 until count) {
             val a = labels[indices[i]]
@@ -563,27 +680,44 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         }
     }
 
-    private fun drawConnectorAndDot(
+    /**
+     * Draws a crisp CAD-style elbowed leader line (anchor -> angled knee -> horizontal shelf -> pill)
+     * plus a ringed anchor dot glued directly on the projected 3D node position.
+     */
+    private fun drawElbowConnectorAndDot(
         canvas: Canvas,
-        anchor: com.example.task_project.model.LabelAnchor,
+        anchor: LabelAnchor,
         isRight: Boolean
     ) {
         val edgeX = if (isRight) anchor.pillLeft else anchor.pillRight
         val edgeY = anchor.labelCenterY
-        canvas.drawLine(anchor.screenX, anchor.screenY, edgeX, edgeY, connectorHaloPaint)
-        canvas.drawLine(anchor.screenX, anchor.screenY, edgeX, edgeY, connectorLinePaint)
-        canvas.drawCircle(anchor.screenX, anchor.screenY, anchorDotRadiusPx + 1.2f * density, anchorHaloPaint)
+        val kneeX = if (isRight) {
+            max(anchor.screenX, edgeX - labelShelfPx)
+        } else {
+            min(anchor.screenX, edgeX + labelShelfPx)
+        }
+
+        leaderPath.reset()
+        leaderPath.moveTo(anchor.screenX, anchor.screenY)
+        leaderPath.lineTo(kneeX, edgeY)
+        leaderPath.lineTo(edgeX, edgeY)
+
+        canvas.drawPath(leaderPath, connectorHaloPaint)
+        canvas.drawPath(leaderPath, connectorLinePaint)
+
+        canvas.drawCircle(anchor.screenX, anchor.screenY, anchorDotRadiusPx + 1.4f * density, anchorHaloPaint)
         canvas.drawCircle(anchor.screenX, anchor.screenY, anchorDotRadiusPx, anchorDotPaint)
     }
 
     private fun drawLabelPill(
         canvas: Canvas,
-        anchor: com.example.task_project.model.LabelAnchor,
+        anchor: LabelAnchor,
         cornerR: Float
     ) {
         tmpRect.set(anchor.pillLeft, anchor.pillTop, anchor.pillRight, anchor.pillBottom)
         canvas.drawRoundRect(tmpRect, cornerR, cornerR, labelBgPaint)
         canvas.drawRoundRect(tmpRect, cornerR, cornerR, labelBorderPaint)
+
         val maxTextW = (anchor.pillRight - anchor.pillLeft - labelPadHPx * 2f).coerceAtLeast(8f * density)
         val drawText = if (anchor.textWidth > maxTextW) {
             val countChars = labelTextPaint.breakText(anchor.text, true, maxTextW, null)
@@ -619,18 +753,25 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                 downY = ty
                 lastX = tx
                 lastY = ty
+                totalDragDist = 0f
 
                 listener?.onBringToFront(target)
 
-                // Hit-test the 3 always-visible header buttons first.
                 val btn = hitTestHeaderButton(target, tx, ty)
-                if (btn != ButtonType.NONE) {
-                    gestureState = GestureState.BUTTON_PRESS
-                    pressedButton = btn
-                    invalidate()
-                } else {
-                    gestureState = GestureState.SINGLE_DRAG
-                    pressedButton = ButtonType.NONE
+                gestureState = when {
+                    btn != ButtonType.NONE -> {
+                        pressedButton = btn
+                        invalidate()
+                        GestureState.BUTTON_PRESS
+                    }
+                    !target.isInteractionMode && isInBottomRightResizeCorner(target, tx, ty) -> {
+                        pressedButton = ButtonType.NONE
+                        GestureState.CORNER_RESIZE
+                    }
+                    else -> {
+                        pressedButton = ButtonType.NONE
+                        GestureState.SINGLE_DRAG
+                    }
                 }
                 return true
             }
@@ -653,7 +794,6 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                     GestureState.BUTTON_PRESS -> {
                         val moveDist = hypot(event.x - downX, event.y - downY)
                         if (moveDist > touchSlop * 1.6f) {
-                            // Keep button canceled if user slid away intentionally.
                             pressedButton = ButtonType.NONE
                             gestureState = GestureState.NONE
                             invalidate()
@@ -669,6 +809,7 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                             val dy = cy - lastY
                             lastX = cx
                             lastY = cy
+                            totalDragDist += hypot(dx, dy)
 
                             if (target.isInteractionMode) {
                                 // Interaction mode: 1-finger drag rotates 3D model ONLY.
@@ -678,6 +819,21 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
                                 // Normal mode: 1-finger drag moves container ONLY.
                                 moveContainerBy(target, dx, dy)
                             }
+                            listener?.onTransformChanged()
+                            invalidate()
+                        }
+                    }
+
+                    GestureState.CORNER_RESIZE -> {
+                        val pIdx = event.findPointerIndex(activePointerId)
+                        if (pIdx >= 0 && !target.isInteractionMode) {
+                            val cx = event.getX(pIdx)
+                            val cy = event.getY(pIdx)
+                            val dx = cx - lastX
+                            val dy = cy - lastY
+                            lastX = cx
+                            lastY = cy
+                            resizeContainerFromCorner(target, dx, dy)
                             listener?.onTransformChanged()
                             invalidate()
                         }
@@ -710,7 +866,6 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
 
             MotionEvent.ACTION_POINTER_UP -> {
                 if (gestureState == GestureState.PINCH && event.pointerCount <= 2) {
-                    // Lock out single-finger continuation to prevent accidental jumps after pinch.
                     gestureState = GestureState.LOCKED_AFTER_PINCH
                 }
                 return true
@@ -718,15 +873,39 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
 
             MotionEvent.ACTION_UP -> {
                 val target = activeModel
-                if (target != null && gestureState == GestureState.BUTTON_PRESS) {
-                    val releaseBtn = hitTestHeaderButton(target, event.x, event.y)
-                    if (releaseBtn == pressedButton) {
-                        when (releaseBtn) {
-                            ButtonType.INTERACTION -> listener?.onToggleInteraction(target)
-                            ButtonType.LABEL -> listener?.onToggleLabels(target)
-                            ButtonType.CLOSE -> listener?.onCloseModel(target)
-                            ButtonType.NONE -> Unit
+                if (target != null) {
+                    when (gestureState) {
+                        GestureState.BUTTON_PRESS -> {
+                            val releaseBtn = hitTestHeaderButton(target, event.x, event.y)
+                            if (releaseBtn == pressedButton) {
+                                when (releaseBtn) {
+                                    ButtonType.INTERACTION -> listener?.onToggleInteraction(target)
+                                    ButtonType.LABEL -> listener?.onToggleLabels(target)
+                                    ButtonType.CLOSE -> listener?.onCloseModel(target)
+                                    ButtonType.NONE -> Unit
+                                }
+                            }
                         }
+
+                        GestureState.SINGLE_DRAG -> {
+                            // Double-tap in Interaction mode resets 3D orbit & zoom only.
+                            if (target.isInteractionMode && totalDragDist < touchSlop && event.y > target.y + headerHeightPx) {
+                                val now = SystemClock.uptimeMillis()
+                                val dt = now - lastTapTimeMs
+                                val dist = hypot(event.x - lastTapX, event.y - lastTapY)
+                                if (lastTapModelId == target.instanceId && dt in 40L..doubleTapTimeoutMs && dist < 44f * density) {
+                                    listener?.onResetOrbit(target)
+                                    lastTapTimeMs = 0L
+                                } else {
+                                    lastTapTimeMs = now
+                                    lastTapX = event.x
+                                    lastTapY = event.y
+                                    lastTapModelId = target.instanceId
+                                }
+                            }
+                        }
+
+                        else -> Unit
                     }
                 }
                 resetGesture()
@@ -747,6 +926,7 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         pressedButton = ButtonType.NONE
         activePointerId = MotionEvent.INVALID_POINTER_ID
         lastPinchSpan = 0f
+        totalDragDist = 0f
         invalidate()
     }
 
@@ -755,7 +935,64 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         val effBottom = if (safeBottom > safeTop) safeBottom else height.toFloat()
         m.x = MathUtils.clamp(m.x + dx, safeLeft, max(safeLeft, effRight - m.width))
         m.y = MathUtils.clamp(m.y + dy, safeTop, max(safeTop, effBottom - m.height))
+        m.isExpanded = false
         m.viewportDirty = true
+    }
+
+    private fun resizeContainerFromCorner(m: ModelInstance, dx: Float, dy: Float) {
+        val effRight = if (safeRight > safeLeft) safeRight else width.toFloat()
+        val effBottom = if (safeBottom > safeTop) safeBottom else height.toFloat()
+        val maxW = max(minContainerWidthPx, effRight - m.x)
+        val maxH = max(minContainerHeightPx, effBottom - m.y)
+        m.width = MathUtils.clamp(m.width + dx, minContainerWidthPx, maxW)
+        m.height = MathUtils.clamp(m.height + dy, minContainerHeightPx, maxH)
+        m.isExpanded = false
+        m.viewportDirty = true
+    }
+
+    fun stepResize(m: ModelInstance, scaleFactor: Float) {
+        resizeContainerBy(m, scaleFactor)
+        m.isExpanded = false
+        listener?.onTransformChanged()
+        invalidate()
+    }
+
+    fun toggleExpand(m: ModelInstance, bottomReservePx: Float) {
+        val effRight = if (safeRight > safeLeft) safeRight else width.toFloat()
+        val effBottom = (if (safeBottom > safeTop) safeBottom else height.toFloat()) - bottomReservePx
+        val pad = 8f * density
+        val targetLeft = safeLeft + pad
+        val targetTop = safeTop + pad * 0.5f
+        val targetW = max(minContainerWidthPx, effRight - targetLeft - pad)
+        val targetH = max(minContainerHeightPx, effBottom - targetTop)
+
+        if (!m.isExpanded) {
+            m.savedX = m.x
+            m.savedY = m.y
+            m.savedWidth = m.width
+            m.savedHeight = m.height
+            m.x = targetLeft
+            m.y = targetTop
+            m.width = targetW
+            m.height = targetH
+            m.isExpanded = true
+        } else {
+            m.x = MathUtils.clamp(m.savedX, safeLeft, max(safeLeft, effRight - minContainerWidthPx))
+            m.y = MathUtils.clamp(m.savedY, safeTop, max(safeTop, effBottom - minContainerHeightPx))
+            m.width = MathUtils.clamp(m.savedWidth, minContainerWidthPx, max(minContainerWidthPx, effRight - m.x))
+            m.height = MathUtils.clamp(m.savedHeight, minContainerHeightPx, max(minContainerHeightPx, effBottom - m.y))
+            m.isExpanded = false
+        }
+        m.viewportDirty = true
+        listener?.onTransformChanged()
+        invalidate()
+    }
+
+    private fun isInBottomRightResizeCorner(m: ModelInstance, x: Float, y: Float): Boolean {
+        val right = m.x + m.width
+        val bottom = m.y + m.height
+        return x >= right - cornerHitSizePx && x <= right &&
+            y >= bottom - cornerHitSizePx && y <= bottom
     }
 
     private fun resizeContainerBy(m: ModelInstance, scaleFactor: Float) {
@@ -774,6 +1011,7 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
         m.height = newH
         m.x = MathUtils.clamp(centerX - newW * 0.5f, safeLeft, max(safeLeft, effRight - newW))
         m.y = MathUtils.clamp(centerY - newH * 0.5f, safeTop, max(safeTop, effBottom - newH))
+        m.isExpanded = false
         m.viewportDirty = true
     }
 
@@ -794,7 +1032,7 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
     }
 
     private fun computeButtonRects(m: ModelInstance) {
-        val btnTop = m.y + (headerHeightPx - btnSizePx) * 0.5f
+        val btnTop = m.y + (headerHeightPx - btnSizePx) * 0.5f + 1f * density
         val btnBottom = btnTop + btnSizePx
 
         val closeRight = m.x + m.width - btnPaddingEndPx
@@ -808,7 +1046,6 @@ class ModelCanvasOverlayView @JvmOverloads constructor(
     }
 
     private fun hitTestHeaderButton(m: ModelInstance, x: Float, y: Float): ButtonType {
-        // Generous vertical hit slop matching the entire header bar height.
         if (y < m.y || y > m.y + headerHeightPx + 4f * density) return ButtonType.NONE
         computeButtonRects(m)
         val halfGap = btnGapPx * 0.5f

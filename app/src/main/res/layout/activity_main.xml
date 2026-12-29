@@ -12,13 +12,13 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Single custom Canvas overlay drawing all containers, buttons & 2D part labels -->
+    <!-- Single custom Canvas overlay drawing all containers, buttons & CAD 2D part labels -->
     <com.example.task_project.ui.ModelCanvasOverlayView
         android:id="@+id/overlayView"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Subtle empty state prompt when no models are on screen -->
+    <!-- Polished empty state when no models are loaded -->
     <LinearLayout
         android:id="@+id/emptyStateContainer"
         android:layout_width="wrap_content"
@@ -26,36 +26,83 @@
         android:layout_gravity="center"
         android:gravity="center"
         android:orientation="vertical"
-        android:paddingHorizontal="32dp">
+        android:paddingHorizontal="28dp">
 
-        <ImageView
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:alpha="0.85"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_cube" />
+        <FrameLayout
+            android:layout_width="68dp"
+            android:layout_height="68dp"
+            android:background="@drawable/bg_badge_loaded">
+
+            <ImageView
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_gravity="center"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_cube" />
+        </FrameLayout>
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="16dp"
             android:text="@string/empty_state_title"
             android:textColor="@color/text_primary"
-            android:textSize="18sp"
+            android:textSize="21sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="8dp"
             android:gravity="center"
             android:lineSpacingExtra="3dp"
+            android:maxWidth="300dp"
             android:text="@string/empty_state_hint"
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_hud_pill"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="@string/chip_move"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_hud_pill"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="@string/chip_resize"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_hud_pill"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="@string/chip_orbit"
+                android:textColor="@color/accent_cyan"
+                android:textSize="11sp" />
+        </LinearLayout>
     </LinearLayout>
 
-    <!-- Compact top HUD bar (model count & live FPS indicator) -->
+    <!-- Compact top HUD bar (branding + tappable live FPS/stats pill) -->
     <LinearLayout
         android:id="@+id/topHudBar"
         android:layout_width="match_parent"
@@ -66,9 +113,16 @@
         android:paddingHorizontal="14dp"
         android:paddingVertical="8dp">
 
+        <ImageView
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_cube" />
+
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:text="@string/app_name"
             android:textColor="@color/text_primary"
@@ -80,31 +134,189 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_hud_pill"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="4dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="11dp"
+            android:paddingVertical="5dp"
             android:text="@string/hud_initial"
-            android:textColor="@color/text_secondary"
+            android:textColor="@color/accent_cyan"
             android:textSize="11.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Primary "Add model" button -->
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btnAddModel"
+    <!-- Collapsible Performance Inspector panel (toggled by tapping stats pill) -->
+    <LinearLayout
+        android:id="@+id/perfPanel"
         android:layout_width="wrap_content"
-        android:layout_height="48dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_perf_panel"
+        android:minWidth="210dp"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/perf_title"
+            android:textColor="@color/accent_cyan"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="@string/perf_engine"
+            android:textColor="@color/text_secondary"
+            android:textSize="10.5sp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="7dp"
+            android:background="#26FFFFFF" />
+
+        <TextView
+            android:id="@+id/tvPerfMetrics"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/perf_hint"
+            android:textColor="@color/text_secondary"
+            android:textSize="9.5sp" />
+    </LinearLayout>
+
+    <!-- Mode-aware quick controls bar (SIZE/Expand in Normal mode, ZOOM/Reset in 3D mode) -->
+    <LinearLayout
+        android:id="@+id/contextControlBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="78dp"
+        android:background="@drawable/bg_dock"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="5dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvContextModeLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="6dp"
+            android:letterSpacing="0.06"
+            android:text="@string/mode_size"
+            android:textColor="@color/text_secondary"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnStepDown"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_icon_circle"
+            android:contentDescription="@string/zoom_out"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_zoom_out"
+            app:tint="@color/text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnStepUp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_icon_circle"
+            android:contentDescription="@string/zoom_in"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_zoom_in"
+            app:tint="@color/text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnContextAction"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_icon_circle"
+            android:contentDescription="@string/expand_model"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_fullscreen"
+            app:tint="@color/accent_cyan" />
+    </LinearLayout>
+
+    <!-- Floating bottom Studio Action Dock -->
+    <LinearLayout
+        android:id="@+id/bottomDock"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
         android:layout_marginBottom="16dp"
-        android:backgroundTint="@color/accent_cyan"
-        android:paddingHorizontal="20dp"
-        android:text="@string/add_model"
-        android:textAllCaps="false"
-        android:textColor="@color/accent_cyan_dark"
-        android:textSize="14sp"
-        android:textStyle="bold"
-        app:cornerRadius="24dp"
-        app:icon="@drawable/ic_add"
-        app:iconTint="@color/accent_cyan_dark" />
+        android:background="@drawable/bg_dock"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="6dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAddModel"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:backgroundTint="@color/accent_cyan"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:paddingHorizontal="18dp"
+            android:text="@string/add_model"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_cyan_dark"
+            android:textSize="13.5sp"
+            android:textStyle="bold"
+            app:cornerRadius="21dp"
+            app:icon="@drawable/ic_add"
+            app:iconSize="18dp"
+            app:iconTint="@color/accent_cyan_dark" />
+
+        <ImageButton
+            android:id="@+id/btnArrange"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_icon_circle"
+            android:contentDescription="@string/arrange"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_grid_arrange"
+            android:visibility="gone"
+            app:tint="@color/text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnClearAll"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_icon_circle"
+            android:contentDescription="@string/clear_all"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_delete_sweep"
+            android:visibility="gone"
+            app:tint="#FFFCA5A5" />
+    </LinearLayout>
 
     <!-- Inline single-activity "Add model" picker overlay (no Fragment / second Activity) -->
     <FrameLayout
@@ -154,13 +366,34 @@
                         android:layout_marginTop="2dp"
                         android:text="@string/choose_model_subtitle"
                         android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
                 </LinearLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnLoadAll"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:backgroundTint="#2822D3EE"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="12dp"
+                    android:text="@string/load_all"
+                    android:textAllCaps="false"
+                    android:textColor="@color/accent_cyan"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="17dp"
+                    app:icon="@drawable/ic_load_all"
+                    app:iconSize="15dp"
+                    app:iconTint="@color/accent_cyan" />
 
                 <ImageButton
                     android:id="@+id/btnClosePicker"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/close"
                     android:src="@drawable/ic_close"
@@ -172,7 +405,25 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:overScrollMode="never" />
+                android:overScrollMode="ifContentScrolls" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnImportGlb"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="10dp"
+                android:text="@string/import_glb"
+                android:textAllCaps="false"
+                android:textColor="@color/accent_cyan"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                app:cornerRadius="14dp"
+                app:icon="@drawable/ic_upload_file"
+                app:iconGravity="textStart"
+                app:iconSize="18dp"
+                app:iconTint="@color/accent_cyan"
+                app:strokeColor="#6622D3EE" />
         </LinearLayout>
     </FrameLayout>
 
@@ -182,7 +433,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        android:background="@drawable/bg_picker_sheet"
+        android:background="@drawable/bg_perf_panel"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="18dp"

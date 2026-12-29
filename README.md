@@ -22,8 +22,16 @@ A single-activity Kotlin Android application that loads and displays up to 5+ bu
   - Instead of creating 5 separate `SurfaceView`s / EGL contexts / Filament engines, **all loaded models share one `Engine`, one `Renderer`, one `UbershaderProvider`, one `AssetLoader`, one `ResourceLoader`, one procedural `IndirectLight`, and two shared solid-color `Skybox` instances** (normal vs interaction tint).
   - Each model owns its own `Scene`, `View`, `Camera`, `FilamentAsset`, and two shadowless directional light entities, rendered into a sub-viewport matching its container rectangle (`View.viewport`).
 - **One Custom Overlay View (`ModelCanvasOverlayView`):**
-  - Draws all container borders, header bars, the 3 always-visible buttons (Interaction toggle, Label toggle, Close), mode badge, connector lines, anchor dots, and 2D part label pills directly on a single `Canvas`.
+  - Draws all container borders, fake-elevation rims, color-coded headers with part-count subtitles, the 3 always-visible circular buttons (Interaction toggle, Label toggle, Close), mode badge, live zoom readout pill, CAD-style elbowed leader lines, ringed anchor dots, and rounded label pills directly on a single `Canvas`.
   - Eliminates inflating dozens of nested ViewGroups/TextViews and prevents layout/measure thrashing during drags, resizes, rotations, and zooms.
+- **Additional Studio UX (Zero Extra Overhead):**
+  - **Load all 5** button in the picker sheet loads all five bundled `.glb` models sequentially off the UI thread and tiles them cleanly.
+  - **Floating bottom dock** with **Add model**, **Arrange** (responsive auto-grid), and **Clear all** (frees all native resources at once).
+  - **Double-tap in Interaction mode** resets a model's 3D orbit orientation and zoom without moving or resizing its container.
+  - **Mode-aware quick controls bar** (above the dock): shows **Size `−`/`+` & Expand/Restore** in Normal mode, and **Zoom `−`/`+` & Reset** in Interaction mode (keeps container headers strictly at the 3 required buttons and preserves mode separation).
+  - **1-finger corner resize grip** (bottom-right L-bracket) in Normal mode for easy resizing on emulators and one-handed devices.
+  - **Import `.glb` model from device** (Storage Access Framework, zero runtime permissions): validates GLB v2 headers, saves to app-private `filesDir/imported_models/`, parses `extras.prop` labels, and supports removing imported models directly from the picker.
+  - **Collapsible Performance Monitor** (tap the top-right stats pill) displays active model count, FPS, CPU frame time (`ms`), JVM heap usage (`MB`), and visible/total label counts.
 - **Strict Mode Isolation (`ModelCanvasOverlayView` + `OrbitState`):**
   - **Normal mode:** 1-finger drag moves container `(x, y)` only; 2-finger pinch resizes container `(width, height)` only (model viewport and camera distance auto-fit the unit sphere inside the new aspect ratio).
   - **Interaction mode:** 1-finger drag rotates `orbit (yaw, pitch)` only; 2-finger pinch zooms `orbit.zoom` only; container bounds are never touched.
@@ -67,7 +75,7 @@ A single-activity Kotlin Android application that loads and displays up to 5+ bu
 To profile on a 2–3 GB RAM device with 5 models loaded:
 - **Android Studio Profiler (Memory & CPU):** Confirm memory returns toward baseline when models are closed; confirm near-zero allocations during continuous drag/rotate/zoom.
 - **Perfetto / System Trace:** Inspect `Choreographer#doFrame` and render-thread GPU work while dragging/rotating with 5 models visible.
-- **Live HUD pill:** Shows loaded model count and sampled FPS (updated every 500 ms).
+- **Live Performance Monitor:** Tap the top-right stats pill to inspect active models, FPS, CPU frame time (`ms`), JVM heap (`MB`), and visible labels.
 
 ---
 

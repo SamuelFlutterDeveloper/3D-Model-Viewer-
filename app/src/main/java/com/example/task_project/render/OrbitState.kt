@@ -22,6 +22,12 @@ class OrbitState(
         zoom = MathUtils.clamp(zoom * scaleFactor, MIN_ZOOM, MAX_ZOOM)
     }
 
+    fun reset(defaultYawDeg: Float, defaultPitchDeg: Float) {
+        yawDeg = defaultYawDeg
+        pitchDeg = defaultPitchDeg
+        zoom = DEFAULT_ZOOM
+    }
+
     companion object {
         const val DEFAULT_ZOOM = 1.0f
         const val MIN_ZOOM = 0.45f

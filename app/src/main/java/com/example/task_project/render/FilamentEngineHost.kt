@@ -32,6 +32,7 @@ import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import kotlin.math.atan
@@ -55,7 +56,7 @@ import kotlin.math.tan
 class FilamentEngineHost(
     private val surfaceView: SurfaceView,
     private val onSurfaceReady: (width: Int, height: Int) -> Unit,
-    private val onFrameRendered: (fps: Float) -> Unit,
+    private val onFrameRendered: (fps: Float, frameTimeMs: Float) -> Unit,
     private val onLabelsProjected: () -> Unit
 ) : SurfaceHolder.Callback, Choreographer.FrameCallback {
 
@@ -66,20 +67,20 @@ class FilamentEngineHost(
         private const val FIT_MARGIN = 1.18
         private const val FPS_SAMPLE_INTERVAL_MS = 500L
 
-        // Spherical harmonics coefficients for clean, low-cost studio IBL (0 KB texture memory).
+        // Spherical harmonics coefficients for bright, clean studio IBL (0 KB texture memory).
         private val STUDIO_SH_BANDS = floatArrayOf(
             // Band 0 (ambient)
-            0.55f, 0.56f, 0.58f,
+            0.78f, 0.80f, 0.84f,
             // Band 1 (directional fill from upper-front-left)
-            0.18f, 0.19f, 0.21f,
-            -0.06f, -0.05f, -0.04f,
-            0.14f, 0.15f, 0.16f,
+            0.26f, 0.27f, 0.30f,
+            -0.08f, -0.07f, -0.05f,
+            0.20f, 0.21f, 0.23f,
             // Band 2 (subtle rim)
-            0.05f, 0.05f, 0.06f,
-            -0.04f, -0.04f, -0.04f,
             0.08f, 0.08f, 0.09f,
-            0.02f, 0.02f, 0.03f,
-            -0.03f, -0.03f, -0.02f
+            -0.05f, -0.05f, -0.05f,
+            0.12f, 0.12f, 0.14f,
+            0.03f, 0.03f, 0.04f,
+            -0.04f, -0.04f, -0.03f
         )
 
         @Volatile
@@ -129,6 +130,7 @@ class FilamentEngineHost(
     private val tmpScreenXYZ = FloatArray(3)
     private var fpsFrameCount = 0
     private var fpsWindowStartMs = 0L
+    private var cpuFrameAccumNanos = 0L
 
     init {
         ensureNativeLibs()
@@ -155,15 +157,15 @@ class FilamentEngineHost(
 
         indirectLight = IndirectLight.Builder()
             .irradiance(3, STUDIO_SH_BANDS)
-            .intensity(22_000f)
+            .intensity(36_000f)
             .build(engine)
 
         // Two tiny shared solid-color skyboxes so overlapping model cards never bleed visually.
         normalSkybox = Skybox.Builder()
-            .color(0.016f, 0.022f, 0.036f, 1.0f)
+            .color(0.022f, 0.031f, 0.048f, 1.0f)
             .build(engine)
         interactionSkybox = Skybox.Builder()
-            .color(0.010f, 0.034f, 0.044f, 1.0f)
+            .color(0.014f, 0.046f, 0.062f, 1.0f)
             .build(engine)
 
         // Lightweight ACES tone mapper so PBR materials render with accurate sRGB response.
@@ -177,6 +179,8 @@ class FilamentEngineHost(
 
     fun getModels(): List<ModelInstance> = models
 
+    fun getFocusedModel(): ModelInstance? = models.lastOrNull()
+
     fun getSurfaceWidth(): Int = surfaceWidth
 
     fun getSurfaceHeight(): Int = surfaceHeight
@@ -184,9 +188,8 @@ class FilamentEngineHost(
     fun getNextInstanceId(): Int = nextInstanceId++
 
     /**
-     * Loads a .glb file from assets on [Dispatchers.IO] (non-blocking), parses its
-     * `extras.prop` part labels, then uploads GPU buffers and constructs the per-model
-     * Filament scene/view/camera on the main thread.
+     * Loads a bundled asset or previously imported local `.glb` file on [Dispatchers.IO],
+     * parses its `extras.prop` part labels, and uploads GPU resources on the main thread.
      */
     suspend fun loadModel(
         assets: AssetManager,
@@ -196,14 +199,52 @@ class FilamentEngineHost(
         initialWidth: Float,
         initialHeight: Float
     ): ModelInstance {
-        // 1. Read GLB bytes & parse JSON chunk labels off the UI thread.
         val (glbBuffer, parsedLabels) = withContext(Dispatchers.IO) {
-            val buffer = readAssetToDirectBuffer(assets, spec.assetPath)
+            val buffer = if (spec.isImported && spec.localFilePath != null) {
+                readFileToDirectBuffer(File(spec.localFilePath))
+            } else {
+                readAssetToDirectBuffer(assets, spec.assetPath)
+            }
             val labels = GlbLabelParser.parseLabels(buffer)
             buffer to labels
         }
+        return loadModelFromBuffer(glbBuffer, parsedLabels, spec, initialX, initialY, initialWidth, initialHeight)
+    }
 
-        // 2. Construct Filament asset and upload GPU resources on the engine thread (main).
+    /**
+     * Loads a model directly from an already-validated direct GLB [ByteBuffer]
+     * (used immediately after importing a new `.glb` file via the system picker).
+     */
+    suspend fun loadModelFromBuffer(
+        glbBuffer: ByteBuffer,
+        spec: ModelSpec,
+        initialX: Float,
+        initialY: Float,
+        initialWidth: Float,
+        initialHeight: Float
+    ): ModelInstance {
+        val parsedLabels = withContext(Dispatchers.IO) {
+            GlbLabelParser.parseLabels(glbBuffer)
+        }
+        return loadModelFromBuffer(glbBuffer, parsedLabels, spec, initialX, initialY, initialWidth, initialHeight)
+    }
+
+    private fun loadModelFromBuffer(
+        glbBuffer: ByteBuffer,
+        parsedLabels: List<com.example.task_project.model.ParsedNodeLabel>,
+        spec: ModelSpec,
+        initialX: Float,
+        initialY: Float,
+        initialWidth: Float,
+        initialHeight: Float
+    ): ModelInstance {
+        // Defense-in-depth: never feed incompatible GLB extensions into native gltfio.
+        val validation = GlbLabelParser.validateForFilament(glbBuffer)
+        if (validation is com.example.task_project.model.GlbValidationResult.Invalid) {
+            throw IllegalArgumentException(validation.userMessage)
+        }
+
+        // Construct Filament asset and upload GPU resources on the engine thread (main).
         check(!destroyed) { "FilamentEngineHost already destroyed" }
         val filamentAsset = assetLoader.createAsset(glbBuffer)
             ?: throw IllegalStateException("Failed to parse GLB asset: ${spec.assetPath}")
@@ -247,18 +288,18 @@ class FilamentEngineHost(
         val em = EntityManager.get()
         val keyLightEntity = em.create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(1.0f, 0.98f, 0.94f)
-            .intensity(75_000f)
-            .direction(-0.45f, -0.65f, -0.60f)
+            .color(1.0f, 0.99f, 0.96f)
+            .intensity(98_000f)
+            .direction(-0.45f, -0.60f, -0.65f)
             .castShadows(false)
             .build(engine, keyLightEntity)
         scene.addEntity(keyLightEntity)
 
         val fillLightEntity = em.create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.75f, 0.85f, 1.0f)
-            .intensity(28_000f)
-            .direction(0.65f, 0.25f, 0.70f)
+            .color(0.82f, 0.90f, 1.0f)
+            .intensity(52_000f)
+            .direction(0.65f, 0.30f, 0.72f)
             .castShadows(false)
             .build(engine, fillLightEntity)
         scene.addEntity(fillLightEntity)
@@ -342,6 +383,27 @@ class FilamentEngineHost(
             instance.destroy(engine, assetLoader)
             requestRender()
         }
+    }
+
+    /**
+     * Removes every loaded model and immediately releases all per-model Filament resources.
+     */
+    fun clearAllModels() {
+        if (models.isEmpty()) return
+        for (i in models.indices) {
+            models[i].destroy(engine, assetLoader)
+        }
+        models.clear()
+        requestRender()
+    }
+
+    /**
+     * Resets a model's 3D orbit orientation and zoom back to defaults without moving/resizing container.
+     */
+    fun resetModelOrbit(instance: ModelInstance) {
+        instance.orbit.reset(instance.spec.defaultYawDeg, instance.spec.defaultPitchDeg)
+        instance.transformDirty = true
+        requestRender()
     }
 
     /**
@@ -458,6 +520,7 @@ class FilamentEngineHost(
         if (surfaceWidth <= 0 || surfaceHeight <= 0 || destroyed) return
 
         dirty = false
+        val renderStartNanos = System.nanoTime()
 
         // 1. Update model root transforms in a single batched TransformManager transaction.
         val tm = engine.transformManager
@@ -521,15 +584,19 @@ class FilamentEngineHost(
             onLabelsProjected()
         }
 
-        // 4. Update FPS sample counter (throttled to ~2 updates/sec, zero allocations).
+        // 4. Update FPS & CPU frame-time sample counter (throttled to ~2 updates/sec, zero allocs).
+        val renderElapsedNanos = System.nanoTime() - renderStartNanos
+        cpuFrameAccumNanos += renderElapsedNanos
         val now = SystemClock.uptimeMillis()
         fpsFrameCount++
         val elapsed = now - fpsWindowStartMs
         if (elapsed >= FPS_SAMPLE_INTERVAL_MS) {
             val fps = (fpsFrameCount * 1000f) / max(1L, elapsed)
+            val avgFrameMs = (cpuFrameAccumNanos / max(1, fpsFrameCount)) / 1_000_000f
             fpsFrameCount = 0
+            cpuFrameAccumNanos = 0L
             fpsWindowStartMs = now
-            onFrameRendered(fps)
+            onFrameRendered(fps, avgFrameMs)
         } else if (fpsWindowStartMs == 0L) {
             fpsWindowStartMs = now
         }
@@ -620,6 +687,19 @@ class FilamentEngineHost(
                 anchor.screenX = tmpScreenXYZ[0]
                 anchor.screenY = tmpScreenXYZ[1]
                 anchor.viewDepth = tmpScreenXYZ[2]
+            }
+        }
+    }
+
+    private fun readFileToDirectBuffer(file: File): ByteBuffer {
+        file.inputStream().use { stream ->
+            Channels.newChannel(stream).use { channel ->
+                val direct = ByteBuffer.allocateDirect(file.length().toInt())
+                while (direct.hasRemaining()) {
+                    if (channel.read(direct) == -1) break
+                }
+                direct.flip()
+                return direct
             }
         }
     }

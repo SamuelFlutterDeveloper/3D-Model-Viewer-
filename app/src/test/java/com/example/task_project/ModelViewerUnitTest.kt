@@ -1,6 +1,7 @@
 package com.example.task_project
 
 import com.example.task_project.model.GlbLabelParser
+import com.example.task_project.model.GlbValidationResult
 import com.example.task_project.render.MathUtils
 import com.example.task_project.render.OrbitState
 import org.junit.Assert.assertEquals
@@ -78,6 +79,37 @@ class ModelViewerUnitTest {
     fun glbLabelParser_rejectsInvalidBuffer() {
         val bad = ByteBuffer.wrap(ByteArray(16))
         assertTrue(GlbLabelParser.parseLabels(bad).isEmpty())
+        assertFalse(GlbLabelParser.isValidGlbV2(bad))
+        assertTrue(GlbLabelParser.isValidGlbV2(readGlb("Bulb.glb")))
+    }
+
+    @Test
+    fun glbLabelParser_validatesAllBundledModelsAndRejectsWebpOrDraco() {
+        listOf("Bulb.glb", "Fiagena.glb", "Lungs.glb", "Microscope.glb", "solarsystem.glb").forEach { name ->
+            val res = GlbLabelParser.validateForFilament(readGlb(name))
+            assertTrue("Expected $name to be valid, got $res", res is GlbValidationResult.Valid)
+        }
+
+        val webpDracoJson = """
+            {
+              "extensionsRequired": ["EXT_texture_webp", "KHR_draco_mesh_compression"],
+              "textures": [{ "sampler": 0, "extensions": { "EXT_texture_webp": { "source": 0 } } }],
+              "images": [{ "mimeType": "image/webp", "bufferView": 0 }]
+            }
+        """.trimIndent()
+        val webpResult = GlbLabelParser.validateJsonForFilament(webpDracoJson)
+        assertTrue(webpResult is GlbValidationResult.Invalid)
+        val msg = (webpResult as GlbValidationResult.Invalid).userMessage
+        assertTrue(msg.contains("WebP"))
+        assertTrue(msg.contains("Draco"))
+
+        val missingSourceJson = """
+            {
+              "textures": [{ "sampler": 0 }],
+              "images": [{ "mimeType": "image/png", "bufferView": 0 }]
+            }
+        """.trimIndent()
+        assertTrue(GlbLabelParser.validateJsonForFilament(missingSourceJson) is GlbValidationResult.Invalid)
     }
 
     @Test
